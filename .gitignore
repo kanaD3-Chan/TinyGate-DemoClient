@@ -1,0 +1,8 @@
+/target
+/zigbee-node/target
+/.ai-memory-keeper
+/tools/*.csv
+.idea/
+.vscode/
+*.swp
+*.bak

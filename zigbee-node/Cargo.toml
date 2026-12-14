@@ -1,0 +1,26 @@
+[package]
+name = "tinygate-node"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[[bin]]
+name = "tinygate-node"
+path = "src/main.rs"
+harness = false
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+
+[dependencies]
+esp-idf-svc = { version = "0.53", default-features = false, features = ["std", "binstart"] }
+anyhow = "1.0"
+log = "0.4"
+
+[build-dependencies]
+embuild = { version = "0.33", features = ["espidf"] }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components"]

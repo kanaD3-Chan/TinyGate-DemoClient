@@ -1,0 +1,24 @@
+CONFIG_IDF_TARGET="esp32c6"
+
+# Rust std task stack requirements
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_PTHREAD_STACK_MIN=768
+
+# System tick
+CONFIG_FREERTOS_HZ=1000
+
+# Console on native USB Serial/JTAG (SuperMini direct USB)
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Custom partition table: keep room for the Zigbee network store
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Zigbee 2.1: native 802.15.4 radio, router role (mains powered edge node)
+CONFIG_ZB_ENABLED=y
+CONFIG_ZB_ZCZR=y
+CONFIG_ZB_RADIO_NATIVE=y
+CONFIG_ZB_SDK_1xx=n
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y

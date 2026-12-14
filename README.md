@@ -1,2 +1,95 @@
 # TinyGate-DemoClient
-A demo client for TinyGate
+
+[TinyGate](https://github.com/kanaD3-Chan/TinyGate) 的边缘传感器节点示例（ESP32-C6）：光敏电阻模块 AO 接 GPIO2（ADC1_CH2），按两点定标换算成 0–100% 相对亮度，再以标准 Zigbee ZCL 照度簇上报给 TinyGate 网关。
+
+---
+
+## 仓库内容
+
+| 路径 | 说明 |
+| --- | --- |
+| `zigbee-node/` | **正式节点固件**：ESP-IDF v6.1 + `esp-zigbee-lib 2.1.0`（Rust 主程序 + C 组件 `components/tg_node`），Router 角色，EP1 挂 Basic / Identify / Illuminance Measurement |
+| `src/bin/light_sensor.rs` | esp-hal 光敏读数验证固件（`no_std`），输出 mV、百分比和进度条 |
+| `src/bin/adc_probe.rs` | esp-hal 七通道 ADC 扫描工具，换引脚时用来找线 |
+| `tools/capture_serial.ps1` | 带时间戳抓串口日志到 CSV |
+| `zigbee-node/components/esp-zigbee-lib/` | 本地 vendor 的 Zigbee SDK（头文件 + ESP32-C6 release 静态库），离线构建用 |
+
+---
+
+## 硬件接线
+
+- 模块 `VCC` → `3V3`，`GND` → `GND`，`AO` → `GPIO2`
+- ESP32-C6 的 ADC1 只连接到 `GPIO0~GPIO6`，`GPIO15` 没有模拟输入功能
+
+## 定标参数
+
+两点线性映射（`zigbee-node/src/main.rs` 与 `src/bin/light_sensor.rs` 中各有同名常量）：
+
+| 常量 | 实测值 | 含义 |
+| --- | --- | --- |
+| `DARK_MV` | 2470 mV | 手完全遮住光敏电阻 → 0% |
+| `BRIGHT_MV` | 62 mV | 台灯拉满贴近 → 100% |
+
+换了模块、动了可调电阻或重新安装后，重新测这两个值填入即可。
+
+## Zigbee 语义（标准 ZCL）
+
+| 项 | 值 |
+| --- | --- |
+| Profile / Device | HA `0x0104` / Simple Sensor `0x000C` |
+| Endpoint 1 | Basic(`0x0000`, ManufacturerName=`TinyGate`, ModelIdentifier=`TG-LIGHT-01`) / Identify(`0x0003`) / Illuminance Measurement(`0x0400` server) |
+| 属性 | `MeasuredValue 0x0000` uint16；`MV = 400 × pct + 1`（0–100% 映射到 1–10000 lx 的对数轴，`lux = 10^((MV-1)/10000)`） |
+| 上报 | 由网关 Bind + Configure Reporting（min 5 s / max 60 s / Δ8），属性更新由协议栈自动上报 |
+
+---
+
+## 构建与烧录
+
+### 1. Zigbee 节点（正式固件）
+
+需要 ESP-IDF v6.1（本机位于 `C:\Users\sunsi\.espressif\esp-idf\v6.1`）和 `esp` Rust 工具链（`zigbee-node/rust-toolchain.toml` 已指定）。
+
+```powershell
+cd zigbee-node
+cargo build
+espflash flash --chip esp32c6 --port COMx --partition-table partitions.csv `
+    target/riscv32imac-esp-espidf/debug/tinygate-node
+```
+
+- 修改 C 源码（`components/tg_node/`）后若未重新链接，先 `cargo clean -p tinygate-node` 再 `cargo build`
+- 首次启动会开放 60 秒入网窗口：网关先开机，节点每 5 秒尝试 network steering，入网后入网信息存于 `zb_nvs` 分区，重启自动恢复
+
+### 2. esp-hal 验证固件（根目录）
+
+需要 Rust stable 工具链和 `riscv32imac-unknown-none-elf` 目标：
+
+```powershell
+rustup target add riscv32imac-unknown-none-elf
+cargo run --release --bin light_sensor
+```
+
+---
+
+## 项目结构
+
+```text
+TinyGate-DemoClient/
+├── Cargo.toml                  # 根目录 esp-hal 验证固件
+├── src/bin/
+│   ├── light_sensor.rs         # 亮度百分比读数
+│   └── adc_probe.rs            # ADC 通道扫描
+├── tools/capture_serial.ps1
+└── zigbee-node/                # ESP-IDF Zigbee 节点
+    ├── Cargo.toml / build.rs
+    ├── .cargo/config.toml      # target riscv32imac-esp-espidf + espflash runner
+    ├── sdkconfig.defaults      # C6 + 原生 802.15.4 + Router
+    ├── partitions.csv          # factory + 独立 zb_nvs
+    ├── src/main.rs             # ADC 采样、定标、ZCL 编码
+    └── components/
+        ├── esp-zigbee-lib/     # vendor 的 SDK 2.1.0
+        └── tg_node/            # Zigbee 节点 C 组件
+```
+
+---
+
+A course design for IoT communication technology course.
