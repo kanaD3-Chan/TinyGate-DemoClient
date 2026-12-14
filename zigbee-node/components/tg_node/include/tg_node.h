@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -9,17 +10,32 @@
 extern "C" {
 #endif
 
-/* 启动 Zigbee 协议栈（Router 角色，HA profile，EP1 = 标准照度传感器）。
- * 立即返回；协议栈主循环运行在独立任务里。 */
-esp_err_t tg_node_start(void);
+/* One entry of the sensor table supplied by the application.
+ * `config` points at the server configuration struct of that cluster
+ * (ezb_zcl_<cluster>_measurement_cluster_server_config_t); pass NULL for the
+ * stack default. `role` is EZB_ZCL_CLUSTER_SERVER (1) or CLIENT (2). */
+typedef struct {
+    uint16_t cluster_id;
+    uint8_t role;
+    uint8_t reserved;
+    const void *config;
+} tg_node_cluster_t;
 
-/* 由应用周期调用：未入网时尝试 network steering。 */
+/* Start the Zigbee stack (Router, HA profile, EP1). Basic and Identify are
+ * added by the component; `clusters` adds the application's clusters before
+ * the device descriptor is registered. Returns immediately; the stack main
+ * loop runs in its own task. */
+esp_err_t tg_node_start(const tg_node_cluster_t *clusters, size_t count);
+
+/* Called periodically by the application: network steering while unjoined. */
 void tg_node_service(void);
 
-/* 更新 MeasuredValue 并定向报告到协调器（0x0000 / EP1）。 */
-esp_err_t tg_node_report(uint16_t measured);
+/* Update one attribute (device-side write, no access check). The stack sends
+ * reports according to the coordinator's Bind + Configure Reporting. */
+esp_err_t tg_node_set_attribute(uint8_t endpoint, uint16_t cluster_id, uint8_t role,
+                                uint16_t attribute_id, const void *value);
 
-/* 是否已入网（短地址有效）。 */
+/* Whether the node is currently on a network. */
 bool tg_node_joined(void);
 
 #ifdef __cplusplus

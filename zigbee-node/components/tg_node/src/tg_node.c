@@ -1,6 +1,9 @@
-/* TinyGate 边缘节点：标准 ZCL 照度传感器（Router）。
+/* TinyGate 边缘节点：标准 ZCL 传感器节点（Router）。
  *
- * EP1：Basic(0x0000) + Identify(0x0003) + Illuminance Measurement(0x0400, server)
+ * 组件负责协议栈生命周期和固定身份，端点 EP1 上的业务簇由应用通过
+ * tg_node_start() 里的传感器表提供：
+ *   Basic(0x0000) + Identify(0x0003)（本组件固定添加）
+ *   + 应用表里的标准簇（照度 0x0400 / 温度 0x0402 / 湿度 0x0405 ...）
  * 身份：ManufacturerName=TinyGate，ModelIdentifier=TG-LIGHT-01
  * 信道：15（与协调器一致）
  */
@@ -16,16 +19,13 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
-#define EP_ID              1
-#define PROFILE_HA         0x0104
-#define DEVICE_SENSOR      0x000C /* Simple Sensor */
-#define CLUSTER_ILLUM      0x0400
-#define ATTR_MEASURED      0x0000
-#define COORDINATOR_EP     1
-#define COORDINATOR_ADDR   0x0000
-#define CHANNEL            15
-#define STACK_TASK_STACK   8192
-#define LOCK_WAIT_TICKS    pdMS_TO_TICKS(20)
+#define EP_ID               1
+#define PROFILE_HA          0x0104
+#define DEVICE_SENSOR       0x000C /* Simple Sensor */
+#define ATTR_MEASURED       0x0000
+#define CHANNEL             15
+#define STACK_TASK_STACK    8192
+#define LOCK_WAIT_TICKS     pdMS_TO_TICKS(20)
 
 static const char *TAG = "TG-Node";
 
@@ -89,6 +89,23 @@ static void zigbee_mainloop(void *arg)
     vTaskDelete(NULL);
 }
 
+/* Map a standard cluster ID to the SDK's descriptor factory. Adding a new
+ * standard cluster kind only needs a case here; adding another sensor on an
+ * existing cluster is a Rust-only change in the sensor table. */
+static ezb_zcl_cluster_desc_t create_cluster(uint16_t cluster_id, const void *config, uint8_t role)
+{
+    switch (cluster_id) {
+    case 0x0400:
+        return ezb_zcl_illuminance_measurement_create_cluster_desc(config, role);
+    case 0x0402:
+        return ezb_zcl_temperature_measurement_create_cluster_desc(config, role);
+    case 0x0405:
+        return ezb_zcl_rel_humidity_measurement_create_cluster_desc(config, role);
+    default:
+        return NULL;
+    }
+}
+
 static ezb_err_t add_basic(ezb_af_ep_desc_t ep)
 {
     ezb_zcl_basic_cluster_server_config_t config = {
@@ -117,25 +134,13 @@ static ezb_err_t add_identify(ezb_af_ep_desc_t ep)
     return ezb_af_endpoint_add_cluster_desc(ep, cluster);
 }
 
-static ezb_err_t add_illuminance(ezb_af_ep_desc_t ep)
-{
-    ezb_zcl_illuminance_measurement_cluster_server_config_t config = {
-        .measured_value = 1,
-        .min_measured_value = 1,
-        .max_measured_value = 40001, /* 10^4 lx */
-    };
-    ezb_zcl_cluster_desc_t cluster =
-        ezb_zcl_illuminance_measurement_create_cluster_desc(&config, EZB_ZCL_CLUSTER_SERVER);
-    if (!cluster) {
-        return EZB_ERR_NO_MEM;
-    }
-    return ezb_af_endpoint_add_cluster_desc(ep, cluster);
-}
-
-esp_err_t tg_node_start(void)
+esp_err_t tg_node_start(const tg_node_cluster_t *clusters, size_t count)
 {
     if (s_started) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!clusters || count == 0) {
+        return ESP_ERR_INVALID_ARG;
     }
 
     esp_err_t err = nvs_flash_init_partition("zb_nvs");
@@ -184,8 +189,14 @@ esp_err_t tg_node_start(void)
     if (zb_err == EZB_ERR_NONE) {
         zb_err = add_identify(endpoint);
     }
-    if (zb_err == EZB_ERR_NONE) {
-        zb_err = add_illuminance(endpoint);
+    for (size_t i = 0; zb_err == EZB_ERR_NONE && i < count; ++i) {
+        ezb_zcl_cluster_desc_t cluster =
+            create_cluster(clusters[i].cluster_id, clusters[i].config, clusters[i].role);
+        if (!cluster) {
+            ESP_LOGE(TAG, "unsupported cluster 0x%04x", clusters[i].cluster_id);
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        zb_err = ezb_af_endpoint_add_cluster_desc(endpoint, cluster);
     }
     if (zb_err == EZB_ERR_NONE) {
         zb_err = ezb_af_device_add_endpoint_desc(device, endpoint);
@@ -214,7 +225,8 @@ esp_err_t tg_node_start(void)
     }
 
     s_started = true;
-    ESP_LOGI(TAG, "TG-LIGHT-01 ready on channel %d (profile 0x%04x, EP%d)", CHANNEL, PROFILE_HA, EP_ID);
+    ESP_LOGI(TAG, "TG-LIGHT-01 ready on channel %d (%u clusters, profile 0x%04x, EP%d)",
+             CHANNEL, (unsigned)count, PROFILE_HA, EP_ID);
     return ESP_OK;
 }
 
@@ -242,31 +254,33 @@ void tg_node_service(void)
     }
 }
 
-esp_err_t tg_node_report(uint16_t measured)
+esp_err_t tg_node_set_attribute(uint8_t endpoint, uint16_t cluster_id, uint8_t role,
+                                uint16_t attribute_id, const void *value)
 {
     if (!s_started) {
         return ESP_ERR_INVALID_STATE;
     }
-    uint16_t value = measured;
+    if (!value) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     if (!esp_zigbee_lock_acquire(LOCK_WAIT_TICKS)) {
         return ESP_ERR_TIMEOUT;
     }
-    /* Standard path: update the attribute; the stack sends reports according
-     * to the coordinator's Bind + Configure Reporting (min 5 s, max 60 s,
-     * change 8) and answers Read Attributes. check_access=false because the
-     * device itself is updating an attribute that is read-only from the
-     * network. */
+    /* Device-side update of an attribute that is read-only from the network:
+     * check_access=false. The stack sends reports per the coordinator's
+     * Bind + Configure Reporting and answers Read Attributes. */
     ezb_zcl_status_t status = ezb_zcl_set_attr_value(
-        EP_ID, CLUSTER_ILLUM, EZB_ZCL_CLUSTER_SERVER, ATTR_MEASURED,
-        EZB_ZCL_STD_MANUF_CODE, &value, false);
+        endpoint, cluster_id, role, attribute_id, EZB_ZCL_STD_MANUF_CODE, (void *)value, false);
     esp_zigbee_lock_release();
 
     if (status != 0) {
-        static bool warned;
-        if (!warned) {
-            warned = true;
-            ESP_LOGW(TAG, "set MeasuredValue failed: zcl_status=%d", (int)status);
+        static uint32_t warned_mask;
+        uint32_t bit = 1u << (cluster_id & 0x1f);
+        if (!(warned_mask & bit)) {
+            warned_mask |= bit;
+            ESP_LOGW(TAG, "set cluster 0x%04x attr 0x%04x failed: zcl_status=%d",
+                     cluster_id, attribute_id, (int)status);
         }
         return ESP_FAIL;
     }

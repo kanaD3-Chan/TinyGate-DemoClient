@@ -8,17 +8,22 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `zigbee-node/` | **正式节点固件**：ESP-IDF v6.1 + `esp-zigbee-lib 2.1.0`（Rust 主程序 + C 组件 `components/tg_node`），Router 角色，EP1 挂 Basic / Identify / Illuminance Measurement |
+| `zigbee-node/` | **正式节点固件**：ESP-IDF v6.1 + `esp-zigbee-lib 2.1.0`（Rust 主程序 + C 组件 `components/tg_node`），Router 角色，EP1 挂 Basic / Identify / Illuminance / Temperature / Humidity（标准簇，由 Rust 传感器表声明） |
 | `src/bin/light_sensor.rs` | esp-hal 光敏读数验证固件（`no_std`），输出 mV、百分比和进度条 |
 | `src/bin/adc_probe.rs` | esp-hal 七通道 ADC 扫描工具，换引脚时用来找线 |
 | `tools/capture_serial.ps1` | 带时间戳抓串口日志到 CSV |
 | `zigbee-node/components/esp-zigbee-lib/` | 本地 vendor 的 Zigbee SDK（头文件 + ESP32-C6 release 静态库），离线构建用 |
 
+`zigbee-node/src/main.rs` 里是一张**传感器表**（簇 ID + 配置 + 属性 + 采样函数），
+C 组件只提供 `tg_node_start(clusters, count)` 和 `tg_node_set_attribute(...)`；
+新增已支持的标准簇传感器只需改 Rust 表与接线。
+
 ---
 
 ## 硬件接线
 
-- 模块 `VCC` → `3V3`，`GND` → `GND`，`AO` → `GPIO2`
+- 光敏电阻模块：`VCC` → `3V3`，`GND` → `GND`，`AO` → `GPIO2`
+- DHT11：`VCC` → `3V3`，`GND` → `GND`，`DATA` → `GPIO19`（建议 `DATA–3V3` 并 4.7–10 kΩ 上拉）
 - ESP32-C6 的 ADC1 只连接到 `GPIO0~GPIO6`，`GPIO15` 没有模拟输入功能
 
 ## 定标参数
@@ -37,9 +42,9 @@
 | 项 | 值 |
 | --- | --- |
 | Profile / Device | HA `0x0104` / Simple Sensor `0x000C` |
-| Endpoint 1 | Basic(`0x0000`, ManufacturerName=`TinyGate`, ModelIdentifier=`TG-LIGHT-01`) / Identify(`0x0003`) / Illuminance Measurement(`0x0400` server) |
-| 属性 | `MeasuredValue 0x0000` uint16；`MV = 400 × pct + 1`（0–100% 映射到 1–10000 lx 的对数轴，`lux = 10^((MV-1)/10000)`） |
-| 上报 | 由网关 Bind + Configure Reporting（min 5 s / max 60 s / Δ8），属性更新由协议栈自动上报 |
+| Endpoint 1 | Basic(`0x0000`, ManufacturerName=`TinyGate`, ModelIdentifier=`TG-LIGHT-01`) / Identify(`0x0003`) / Illuminance(`0x0400` server) / Temperature(`0x0402` server) / Relative Humidity(`0x0405` server) |
+| 属性 | 照度 `0x0400/0x0000` uint16：`MV = 400 × pct + 1`（0–100% 映射到 1–10000 lx 的对数轴，`lux = 10^((MV-1)/10000)`）；温度 `0x0402/0x0000` int16（0.01 °C）；湿度 `0x0405/0x0000` uint16（0.01 %RH） |
+| 上报 | 由网关 Bind + Configure Reporting（min 5 s / max 60 s，变化阈值按簇配置），属性更新由协议栈自动上报 |
 
 ---
 
