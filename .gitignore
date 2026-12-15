@@ -1,5 +1,6 @@
 /target
 /zigbee-node/target
+/s3-controller/target
 /.ai-memory-keeper
 /tools/*.csv
 .idea/

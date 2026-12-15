@@ -8,7 +8,8 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `zigbee-node/` | **正式节点固件**：ESP-IDF v6.1 + `esp-zigbee-lib 2.1.0`（Rust 主程序 + C 组件 `components/tg_node`），Router 角色，EP1 挂 Basic / Identify / Illuminance / Temperature / Humidity（标准簇，由 Rust 传感器表声明） |
+| `zigbee-node/` | **正式 Zigbee 节点固件**：ESP-IDF v6.1 + `esp-zigbee-lib 2.1.0`（Rust 主程序 + C 组件 `components/tg_node`），Router 角色，EP1 挂 Basic / Identify / Illuminance / Temperature / Humidity（标准簇，由 Rust 传感器表声明） |
+| `s3-controller/` | **ESP32-S3 BLE 控制器节点固件**（当前阶段：LEDC PWM 调光）：ESP-IDF v6.1 + `esp-idf-svc 0.53`，GPIO4 输出 PWM 驱动外部 LED；后续在 BLE GATT 服务中接收亮度指令复用同一 `LedPwm` |
 | `src/bin/light_sensor.rs` | esp-hal 光敏读数验证固件（`no_std`），输出 mV、百分比和进度条 |
 | `src/bin/adc_probe.rs` | esp-hal 七通道 ADC 扫描工具，换引脚时用来找线 |
 | `tools/capture_serial.ps1` | 带时间戳抓串口日志到 CSV |
@@ -21,6 +22,13 @@ C 组件只提供 `tg_node_start(clusters, count)` 和 `tg_node_set_attribute(..
 ---
 
 ## 硬件接线
+
+### ESP32-S3 BLE 控制器（`s3-controller/`）
+
+- LED：`GPIO4` → 220Ω~1kΩ 电阻 → LED 长脚(+)，LED 短脚(-) → `GND`（高电平点亮）
+- LEDC：timer0 / channel0，5 kHz，12-bit（0~4096 duty）；当前固件先依次点亮 25/50/75/100% 再循环呼吸调光
+
+### ESP32-C6 Zigbee 节点
 
 - 光敏电阻模块：`VCC` → `3V3`，`GND` → `GND`，`AO` → `GPIO2`
 - DHT11：`VCC` → `3V3`，`GND` → `GND`，`DATA` → `GPIO19`（建议 `DATA–3V3` 并 4.7–10 kΩ 上拉）
@@ -64,7 +72,20 @@ espflash flash --chip esp32c6 --port COMx --partition-table partitions.csv `
 - 修改 C 源码（`components/tg_node/`）后若未重新链接，先 `cargo clean -p tinygate-node` 再 `cargo build`
 - 首次启动会开放 60 秒入网窗口：网关先开机，节点每 5 秒尝试 network steering，入网后入网信息存于 `zb_nvs` 分区，重启自动恢复
 
-### 2. esp-hal 验证固件（根目录）
+### 2. ESP32-S3 BLE 控制器（PWM 阶段）
+
+使用 `esp` Rust 工具链（Xtensa 目标，`build-std`）。Windows 下 `esp-idf-sys` 的输出路径过长时，把 `CARGO_TARGET_DIR` 指到短路径；同时把 Rust 工具链自带的 Xtensa GCC 加入 `PATH`：
+
+```powershell
+cd s3-controller
+$env:PATH="$env:USERPROFILE\.rustup\toolchains\esp\xtensa-esp-elf\bin;$env:PATH"
+$env:CARGO_TARGET_DIR="C:\tgs3"
+cargo build
+espflash flash --chip esp32s3 --port COM5 --partition-table partitions.csv `
+    "C:\tgs3\xtensa-esp32s3-espidf\debug\tinygate-s3-controller"
+```
+
+### 3. esp-hal 验证固件（根目录）
 
 需要 Rust stable 工具链和 `riscv32imac-unknown-none-elf` 目标：
 
@@ -84,15 +105,23 @@ TinyGate-DemoClient/
 │   ├── light_sensor.rs         # 亮度百分比读数
 │   └── adc_probe.rs            # ADC 通道扫描
 ├── tools/capture_serial.ps1
-└── zigbee-node/                # ESP-IDF Zigbee 节点
+├── zigbee-node/                # ESP-IDF Zigbee 节点
+│   ├── Cargo.toml / build.rs
+│   ├── .cargo/config.toml      # target riscv32imac-esp-espidf + espflash runner
+│   ├── sdkconfig.defaults      # C6 + 原生 802.15.4 + Router
+│   ├── partitions.csv          # factory + 独立 zb_nvs
+│   ├── src/main.rs             # ADC 采样、定标、ZCL 编码
+│   └── components/
+│       ├── esp-zigbee-lib/     # vendor 的 SDK 2.1.0
+│       └── tg_node/            # Zigbee 节点 C 组件
+└── s3-controller/              # ESP-IDF ESP32-S3 BLE 控制器
     ├── Cargo.toml / build.rs
-    ├── .cargo/config.toml      # target riscv32imac-esp-espidf + espflash runner
-    ├── sdkconfig.defaults      # C6 + 原生 802.15.4 + Router
-    ├── partitions.csv          # factory + 独立 zb_nvs
-    ├── src/main.rs             # ADC 采样、定标、ZCL 编码
-    └── components/
-        ├── esp-zigbee-lib/     # vendor 的 SDK 2.1.0
-        └── tg_node/            # Zigbee 节点 C 组件
+    ├── .cargo/config.toml      # target xtensa-esp32s3-espidf + espflash runner
+    ├── sdkconfig.defaults      # S3 + 16MB flash + USB Serial/JTAG console
+    ├── partitions.csv
+    └── src/
+        ├── main.rs             # PWM 上电演示：固定档位 + 呼吸循环
+        └── pwm.rs              # LedPwm 封装（0..=100% → LEDC duty）
 ```
 
 ---
