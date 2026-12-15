@@ -26,7 +26,13 @@ C 组件只提供 `tg_node_start(clusters, count)` 和 `tg_node_set_attribute(..
 ### ESP32-S3 BLE 控制器（`s3-controller/`）
 
 - LED：`GPIO4` → 220Ω~1kΩ 电阻 → LED 长脚(+)，LED 短脚(-) → `GND`（高电平点亮）
-- LEDC：timer0 / channel0，5 kHz，12-bit（0~4096 duty）；当前固件先依次点亮 25/50/75/100% 再循环呼吸调光
+- LEDC：timer0 / channel0，5 kHz，12-bit（0~4096 duty），上电默认 0%
+- BLE 广播名：`TinyGate-LED-<MAC 后 2 字节>`（本机为 `TinyGate-LED-3ee4`）
+
+| 项 | UUID | 说明 |
+| --- | --- | --- |
+| Service | `6f1a1001-7d3c-4c1e-9a7f-74696e796761` | TinyGate BLE 控制器服务（可发现，连接后无需配对） |
+| Brightness 特征 | `6f1a1002-7d3c-4c1e-9a7f-74696e796761` | Read / Write / Write Without Response / Indicate；值为 1 字节 `0..=100`（%），非法值返回 ATT `Value Not Allowed`，写成功后通过 Indicate 回报新值 |
 
 ### ESP32-C6 Zigbee 节点
 
@@ -120,7 +126,8 @@ TinyGate-DemoClient/
     ├── sdkconfig.defaults      # S3 + 16MB flash + USB Serial/JTAG console
     ├── partitions.csv
     └── src/
-        ├── main.rs             # PWM 上电演示：固定档位 + 呼吸循环
+        ├── main.rs             # BLE 亮度写入 → LedPwm 主循环
+        ├── ble.rs              # NimBLE GATT 服务（读/写/Indicate 亮度）
         └── pwm.rs              # LedPwm 封装（0..=100% → LEDC duty）
 ```
 

@@ -27,21 +27,12 @@ impl<'d> LedPwm<'d> {
         self.max_duty
     }
 
-    pub fn duty(&self) -> u32 {
-        self.driver.get_duty()
-    }
-
     /// Set brightness in percent (clamped to 0..=100) and return the raw duty.
     pub fn set_brightness(&mut self, percent: u8) -> Result<u32> {
         let percent = u32::from(percent.min(100));
         let duty = (self.max_duty * percent + 50) / 100;
         self.driver.set_duty(duty.min(self.max_duty))?;
         Ok(self.driver.get_duty())
-    }
-
-    pub fn off(&mut self) -> Result<()> {
-        self.driver.disable()?;
-        Ok(())
     }
 }
 
